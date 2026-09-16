@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cube-core",
+    "crates/cube-wasm",
+    "crates/cube-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+repository = "https://github.com/rayyan/kubix"
+
+[workspace.dependencies]
+cube-core = { path = "crates/cube-core" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Solver search is hot even in dev builds; without this, `cargo test` on the
+# search code is unusably slow.
+[profile.dev.package."*"]
+opt-level = 2
