@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/cube-core",
+    "crates/cube-solve",
     "crates/cube-wasm",
     "crates/cube-cli",
 ]
@@ -15,6 +16,7 @@ repository = "https://github.com/rayyan/kubix"
 
 [workspace.dependencies]
 cube-core = { path = "crates/cube-core" }
+cube-solve = { path = "crates/cube-solve" }
 
 [profile.release]
 opt-level = 3

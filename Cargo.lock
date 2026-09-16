@@ -29,11 +29,19 @@ name = "cube-cli"
 version = "0.1.0"
 dependencies = [
  "cube-core",
+ "cube-solve",
 ]
 
 [[package]]
 name = "cube-core"
 version = "0.1.0"
+
+[[package]]
+name = "cube-solve"
+version = "0.1.0"
+dependencies = [
+ "cube-core",
+]
 
 [[package]]
 name = "cube-wasm"

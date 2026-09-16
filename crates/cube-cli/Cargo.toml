@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 cube-core.workspace = true
+cube-solve.workspace = true
