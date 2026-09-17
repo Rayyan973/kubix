@@ -6,6 +6,7 @@ import { OrbitCamera } from './input/orbitCamera.js';
 import { DragController } from './input/dragController.js';
 import { TurnSfx } from './audio/turnSfx.js';
 import { createHud } from './app/hud.js';
+import { SolverClient } from './app/solverClient.js';
 
 const KEY_TO_FACE: Readonly<Record<string, string>> = {
   KeyL: 'L',
@@ -83,6 +84,38 @@ async function main(): Promise<void> {
     // Demo-length scramble (20-30 moves): enough to look thoroughly mixed
     // without turning a manual solve into a chore.
     animator.enqueueAll(scramble(seed, 20, 30));
+  });
+
+  // The solver (table build + search) runs in a worker, not here: building
+  // the tables took ~137s through wasm last measured, and running that on
+  // the main thread would freeze rendering and input for the duration. The
+  // worker loads its own wasm instance independently of the one this thread
+  // uses for rendering.
+  const solverClient = new SolverClient();
+  solverClient.onStatus = (text) => hud.setStatus(text);
+
+  hud.solveButton.addEventListener('click', async () => {
+    void sfx.unlock();
+    if (animator.isAnimating || dragController.isDragging) return;
+
+    hud.solveButton.disabled = true;
+    hud.scrambleButton.disabled = true;
+    hud.resetButton.disabled = true;
+    hud.setStatus('Solving…');
+
+    const packed = state.packed();
+    const solution = await solverClient.solve([packed[0], packed[1], packed[2], packed[3]]);
+
+    if (solution.length === 0 && !state.isSolved) {
+      hud.setStatus('Could not find a solution for this state.');
+    } else {
+      hud.setStatus(`Solved in ${solution.length} moves.`);
+      animator.enqueueAll(solution);
+    }
+
+    hud.solveButton.disabled = false;
+    hud.scrambleButton.disabled = false;
+    hud.resetButton.disabled = false;
   });
 
   window.addEventListener('keydown', (event) => {

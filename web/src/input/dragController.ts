@@ -89,7 +89,14 @@ export class DragController {
       // Wait for a deliberate drag before committing to an axis; a couple of
       // jittery pixels on click shouldn't decide the turn.
       if (dx * dx + dy * dy < 16) return;
-      drag.axis = this.chooseAxis(drag.candidateAxes, dx, dy);
+      // Every cubelet sits at an exact 90-degree-snapped orientation between
+      // drags, so the true axis is always exactly -1, 0, or 1 per component —
+      // but it's derived here via applyQuaternion, which leaves tiny float
+      // error (e.g. 0.9999999999999998). moveIndexFor() below does an exact
+      // === match against Rust's integer axis values, so without rounding
+      // this essentially never matches: the visual turn happens, but the
+      // logical state silently never gets the move applied.
+      drag.axis = this.chooseAxis(drag.candidateAxes, dx, dy).clone().round();
       drag.cubelets.push(...this.cube.cubeletsOnFace(drag.axis));
       for (const cubelet of drag.cubelets) {
         drag.startPositions.push(cubelet.group.position.clone());

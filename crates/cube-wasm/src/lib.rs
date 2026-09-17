@@ -5,6 +5,7 @@
 //! and there is exactly one source of truth for cube state.
 
 use cube_core::{make_move, move_axis, moves, CubeState, MOVE_COUNT, MOVE_NAMES};
+use cube_solve::{deserialize_domino_solver, domino_moves, DominoPruneTables, DominoSolverMulti, LookupTable, Solver};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -150,6 +151,70 @@ pub fn parse_moves(notation: &str) -> Option<Vec<u8>> {
     cube_core::parse_moves(notation)
 }
 
+/// Owns the domino solver's two precomputed tables, built once and reused
+/// across many `solve()` calls.
+///
+/// Prefer `from_bytes` over `new`: building from scratch takes ~30s natively
+/// and much longer through WASM (measured at ~137s through this exact
+/// binding in Node — HashMap-heavy code pays disproportionate WASM
+/// overhead). `cube-cli dump-tables` builds the tables once and serializes
+/// them (see `cube_solve::persist`); the frontend fetches that file and
+/// calls `from_bytes`, which is just reading bytes into hash maps — no
+/// search involved, so it's fast regardless of platform. `new` still exists
+/// as a from-scratch fallback (e.g. if the fetch fails) and for native/dev
+/// use via cube-cli.
+///
+/// `new`'s lookup table is intentionally deeper (depth 9) than what
+/// `dump-tables` ships by default (depth 7): a from-scratch build pays the
+/// cost once regardless of depth, so it uses the depth `DominoSolver`'s own
+/// docs recommend for single-solution reliability, which happens to be more
+/// margin than `DominoSolverMulti` (what `solve` below actually uses)
+/// strictly needs.
+#[wasm_bindgen]
+pub struct DominoSolverHandle {
+    prune: DominoPruneTables,
+    lookup: LookupTable,
+}
+
+impl Default for DominoSolverHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[wasm_bindgen]
+impl DominoSolverHandle {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> DominoSolverHandle {
+        DominoSolverHandle {
+            prune: DominoPruneTables::build(),
+            lookup: LookupTable::build_with_moves(9, domino_moves()),
+        }
+    }
+
+    /// Loads a table pair serialized by `cube-cli dump-tables` (via
+    /// `cube_solve::serialize_domino_solver`). Panics on malformed input —
+    /// see `cube_solve::deserialize_domino_solver`'s own docs.
+    #[wasm_bindgen(js_name = fromBytes)]
+    pub fn from_bytes(bytes: &[u8]) -> DominoSolverHandle {
+        let (prune, lookup) = deserialize_domino_solver(bytes);
+        DominoSolverHandle { prune, lookup }
+    }
+
+    /// Solve a state given as the same `[edgesLow, edgesHigh, cornersLow,
+    /// cornersHigh]` packing `Cube.packed()` returns, so the frontend never
+    /// needs to touch a `u64`/`BigInt` to call this. Returns an empty array
+    /// if no solution was found within this solver's search limits.
+    pub fn solve(&self, edges_low: u32, edges_high: u32, corners_low: u32, corners_high: u32) -> Vec<u8> {
+        let edges = edges_low as u64 | ((edges_high as u64) << 32);
+        let corners = corners_low as u64 | ((corners_high as u64) << 32);
+        let state = CubeState::new(edges, corners);
+
+        let mut solver = DominoSolverMulti::new(&self.prune, &self.lookup);
+        solver.solve(state).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +275,49 @@ mod tests {
         assert_eq!(move_faces().len(), MOVE_COUNT);
         assert_eq!(parse_moves("R U"), Some(vec![3, 9]));
         assert_eq!(parse_moves("nope"), None);
+    }
+
+    /// Slow (~30s: builds the real prune tables), but this is the one test
+    /// exercising the actual wasm-facing plumbing — packed-array round trip
+    /// into `CubeState`, and the solver actually being reachable from here.
+    /// cube-solve's own test suite covers the algorithm itself thoroughly;
+    /// this only needs to prove the wiring works.
+    #[test]
+    fn domino_solver_handle_solves_a_scrambled_cube() {
+        let handle = DominoSolverHandle::new();
+
+        let mut cube = Cube::new();
+        cube.apply_sequence(&scramble(1.0, 20, 30));
+        assert!(!cube.is_solved());
+
+        let packed = cube.packed();
+        let solution = handle.solve(packed[0], packed[1], packed[2], packed[3]);
+        assert!(!solution.is_empty());
+
+        cube.apply_sequence(&solution);
+        assert!(cube.is_solved());
+    }
+
+    /// Fast (loads from bytes, no search) — this is the path the frontend
+    /// actually takes, so it's worth its own test rather than relying on
+    /// `from_bytes`'s correctness being implied by `new`'s test above.
+    #[test]
+    fn domino_solver_handle_from_bytes_solves_a_scrambled_cube() {
+        let prune = cube_solve::DominoPruneTables::build();
+        let lookup = cube_solve::LookupTable::build_with_moves(6, cube_solve::domino_moves());
+        let bytes = cube_solve::serialize_domino_solver(&prune, &lookup);
+
+        let handle = DominoSolverHandle::from_bytes(&bytes);
+
+        let mut cube = Cube::new();
+        cube.apply_sequence(&scramble(1.0, 15, 20));
+        assert!(!cube.is_solved());
+
+        let packed = cube.packed();
+        let solution = handle.solve(packed[0], packed[1], packed[2], packed[3]);
+        assert!(!solution.is_empty());
+
+        cube.apply_sequence(&solution);
+        assert!(cube.is_solved());
     }
 }

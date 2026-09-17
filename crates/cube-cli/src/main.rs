@@ -5,8 +5,10 @@
 
 use cube_core::{make_move, moves, CubeState, Rng};
 use cube_solve::{
-    domino_moves, CfopSolver, DominoPruneTables, DominoSolver, DominoSolverMulti, GreedySolver, LookupTable, Solver,
+    domino_moves, serialize_domino_solver, CfopSolver, DominoPruneTables, DominoSolver, DominoSolverMulti,
+    GreedySolver, LookupTable, Solver,
 };
+use std::fs;
 use std::time::Instant;
 
 fn main() {
@@ -17,6 +19,7 @@ fn main() {
         Some("bench-search") => run_bench_search(&args[1..]),
         Some("bench") => run_bench(&args[1..]),
         Some("bench-lookup") => run_bench_lookup(&args[1..]),
+        Some("dump-tables") => run_dump_tables(&args[1..]),
         _ => print_usage(),
     }
 }
@@ -28,7 +31,8 @@ fn print_usage() {
          cube-cli bench-moves --seed <u64> [--iterations <u64>]\n  \
          cube-cli bench-search --depth <u8>\n  \
          cube-cli bench --solver <greedy|cfop|domino|domino-multi> --runs <u32> --seed <u64> [--min <u32>] [--max <u32>]\n  \
-         cube-cli bench-lookup --depth <u8>"
+         cube-cli bench-lookup --depth <u8>\n  \
+         cube-cli dump-tables --out <path> [--lookup-depth <u8>]"
     );
 }
 
@@ -249,4 +253,44 @@ fn run_bench_lookup(args: &[String]) {
         table.len(),
         table.len() as f64 / elapsed.as_secs_f64()
     );
+}
+
+/// Builds the domino solver's tables once natively (fast — on the order of
+/// 30s, not the ~137s WASM pays for the same work) and writes them to
+/// `--out` in cube-solve's serialized format, so the frontend can load a
+/// finished file instead of paying that cost itself on every visit.
+fn run_dump_tables(args: &[String]) {
+    let out_path = flag(args, "--out").unwrap_or_else(|| {
+        eprintln!("--out <path> is required");
+        std::process::exit(1);
+    });
+    // Depth 9 (DominoSolver's own documented recommendation for single-
+    // solution use) produced a ~582MB file — the domino subgroup is vastly
+    // bigger than the prune tables' own reduced feature spaces, so its
+    // lookup table doesn't saturate the way those do and keeps growing
+    // ~5.5x per depth. Depth 7 (~48MB, packed) is what this file actually
+    // ships: verified empirically to still solve 9/9 real 20-30 move
+    // scrambles via DominoSolverMulti at its existing default forward depth
+    // (6) — multi-solution search tries many phase-1 reductions, so it
+    // tolerates a shallower table that a single-solution DominoSolver
+    // wouldn't (that needs forward depth 8, or depth 9, to match).
+    let lookup_depth: u8 = flag_or(args, "--lookup-depth", 7);
+
+    eprintln!("building prune tables...");
+    let start = Instant::now();
+    let prune = DominoPruneTables::build();
+    eprintln!("  done in {:?}", start.elapsed());
+
+    eprintln!("building phase-2 lookup table (depth {lookup_depth})...");
+    let start = Instant::now();
+    let lookup = LookupTable::build_with_moves(lookup_depth, domino_moves());
+    eprintln!("  done in {:?}", start.elapsed());
+
+    let bytes = serialize_domino_solver(&prune, &lookup);
+    if let Some(parent) = std::path::Path::new(&out_path).parent() {
+        fs::create_dir_all(parent).expect("failed to create output directory");
+    }
+    fs::write(&out_path, &bytes).expect("failed to write output file");
+
+    println!("wrote {} bytes to {out_path}", bytes.len());
 }

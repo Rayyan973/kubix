@@ -67,6 +67,16 @@ impl LookupTable {
             frontier = next_frontier;
         }
 
+        Self::from_depths(max_depth, allowed_moves, depths)
+    }
+
+    /// Builds a table directly from an already-known state -> depth map,
+    /// skipping the BFS entirely. Used to reconstruct a table from a
+    /// serialized file (`persist::deserialize_domino_solver`) — the map
+    /// itself is exactly what a from-scratch build computes, so nothing
+    /// downstream (fuzzy table, `depth_of`, `moves_to_solve`) needs to know
+    /// which path produced it.
+    pub(crate) fn from_depths(max_depth: u8, allowed_moves: Vec<Move>, depths: FxHashMap<CubeState, u8>) -> Self {
         let mut fuzzy = vec![false; FUZZY_TABLE_SIZE].into_boxed_slice();
         for state in depths.keys() {
             fuzzy[fuzzy_key(state)] = true;
@@ -78,6 +88,17 @@ impl LookupTable {
             fuzzy,
             allowed_moves,
         }
+    }
+
+    /// The state -> depth map, for serialization. Not needed for solving —
+    /// use `depth_of`/`moves_to_solve` for that — only for writing this
+    /// table out.
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = (CubeState, u8)> + '_ {
+        self.depths.iter().map(|(&state, &depth)| (state, depth))
+    }
+
+    pub(crate) fn allowed_moves(&self) -> &[Move] {
+        &self.allowed_moves
     }
 
     /// Cheap, false-negative-free pre-check before the real hash lookup.

@@ -1,5 +1,6 @@
 import init, {
   Cube,
+  DominoSolverHandle,
   moveAxes,
   moveFaces,
   moveInverses,
@@ -9,7 +10,7 @@ import init, {
   scramble,
 } from '../wasm/cube.js';
 
-export { Cube, parseMoves, scramble };
+export { Cube, DominoSolverHandle, parseMoves, scramble };
 
 export const MOVE_COUNT = 18;
 
@@ -88,17 +89,24 @@ export function moveIndexForName(name: string): number {
 /**
  * Find the move index for a rotation axis and turn type. The renderer works in
  * geometry (an axis the user dragged around), the solver works in move indices.
+ *
+ * The axis components are rounded before matching: a caller deriving an axis
+ * from a rotated vector (as the drag controller does) is working with float
+ * error even when the true value is exactly -1, 0, or 1, and this is a
+ * reverse lookup against exact integers — an unrounded caller would silently
+ * never match here rather than fail loudly.
  */
 export function moveIndexFor(
   axis: readonly [number, number, number],
   turnType: TurnType,
 ): number {
+  const rounded = axis.map(Math.round);
   const found = allMoves().find(
     (m) =>
       m.turnType === turnType &&
-      m.axis[0] === axis[0] &&
-      m.axis[1] === axis[1] &&
-      m.axis[2] === axis[2],
+      m.axis[0] === rounded[0] &&
+      m.axis[1] === rounded[1] &&
+      m.axis[2] === rounded[2],
   );
   if (!found) throw new Error(`no move for axis ${axis.join(',')} and turn ${turnType}`);
   return found.index;

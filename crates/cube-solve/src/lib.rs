@@ -4,6 +4,7 @@ mod domino;
 mod fxhash;
 mod greedy;
 mod lookup;
+mod persist;
 mod pruning;
 mod sandwich;
 
@@ -16,6 +17,7 @@ pub use domino::{
 pub use fxhash::{FxBuildHasher, FxHashMap};
 pub use greedy::GreedySolver;
 pub use lookup::LookupTable;
+pub use persist::{deserialize_domino_solver, serialize_domino_solver};
 pub use pruning::allowed_after;
 pub use sandwich::SandwichSolver;
 

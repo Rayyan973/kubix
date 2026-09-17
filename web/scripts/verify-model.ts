@@ -10,7 +10,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { allMoves, Cube, initCube, scramble } from '../src/core/cube.ts';
+import { allMoves, Cube, initCube, moveIndexFor, scramble } from '../src/core/cube.ts';
 import { PhysicalCube } from '../src/render/physicalCube.ts';
 import { TurnAnimator } from '../src/render/turnAnimation.ts';
 import { assertModelsAgree, isVisuallySolved } from '../src/render/modelCheck.ts';
@@ -137,6 +137,35 @@ check('turn animation is continuous and lands exactly on the target', () => {
     }
   }
   assertModelsAgree(cube, state, 'after animated L');
+});
+
+check('moveIndexFor tolerates the float noise a dragged axis actually has', () => {
+  // DragController derives its axis via Vector3.applyQuaternion, which for a
+  // mathematically exact 90-degree-aligned rotation still leaves components
+  // like 0.9999999999999998 or 1.2246467991473532e-16 instead of exactly -1,
+  // 0, or 1 — this reproduces that noise directly rather than depending on
+  // three.js's quaternion math happening to drift on this particular build.
+  const epsilon = 2.22e-16; // Number.EPSILON, a realistic single-ULP-scale error
+  for (const move of allMoves()) {
+    const noisy = move.axis.map((component) => component + (component === 0 ? epsilon : -epsilon * component)) as [
+      number,
+      number,
+      number,
+    ];
+    const resolved = moveIndexFor(noisy, move.turnType);
+    if (resolved !== move.index) {
+      throw new Error(`${move.name}: noisy axis ${noisy.join(',')} resolved to move ${resolved}, expected ${move.index}`);
+    }
+  }
+
+  // An axis that doesn't correspond to any move should still fail loudly.
+  let threw = false;
+  try {
+    moveIndexFor([0.5, 0.5, 0], 'clockwise');
+  } catch {
+    threw = true;
+  }
+  if (!threw) throw new Error('moveIndexFor should reject an axis matching no move');
 });
 
 console.log(`\n${checks.length} checks passed`);

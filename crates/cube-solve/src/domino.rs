@@ -133,6 +133,31 @@ impl DominoPruneTables {
         let h3 = self.edge_corner.get(&(eo, co)).copied().unwrap_or(0);
         h1.max(h2).max(h3)
     }
+
+    /// Builds directly from already-known maps, skipping the BFS — used to
+    /// reconstruct from a serialized file. See `LookupTable::from_depths`
+    /// for the same idea on the phase-2 table.
+    pub(crate) fn from_maps(
+        edge_eslice: FxHashMap<(u64, u64), u8>,
+        corner_eslice: FxHashMap<(u64, u64), u8>,
+        edge_corner: FxHashMap<(u64, u64), u8>,
+    ) -> Self {
+        DominoPruneTables {
+            edge_eslice,
+            corner_eslice,
+            edge_corner,
+        }
+    }
+
+    pub(crate) fn maps(
+        &self,
+    ) -> (
+        &FxHashMap<(u64, u64), u8>,
+        &FxHashMap<(u64, u64), u8>,
+        &FxHashMap<(u64, u64), u8>,
+    ) {
+        (&self.edge_eslice, &self.corner_eslice, &self.edge_corner)
+    }
 }
 
 fn phase1_search(
@@ -444,6 +469,16 @@ mod tests {
         LOOKUP.get_or_init(|| LookupTable::build_with_moves(9, domino_moves()))
     }
 
+    /// The depth `cube-cli dump-tables` actually ships (see its own doc
+    /// comment for why this is shallower than `shared_phase2_lookup`'s
+    /// depth 9): sufficient for `DominoSolverMulti`, which the web app uses
+    /// exclusively, but not for a single-solution `DominoSolver` at its
+    /// default forward depth.
+    fn shared_shipped_lookup() -> &'static LookupTable {
+        static LOOKUP: OnceLock<LookupTable> = OnceLock::new();
+        LOOKUP.get_or_init(|| LookupTable::build_with_moves(7, domino_moves()))
+    }
+
     fn apply(notation: &str) -> CubeState {
         let table = moves();
         let mut state = CubeState::SOLVED;
@@ -554,6 +589,41 @@ mod tests {
     }
 
     #[test]
+    fn multi_solve_works_at_the_shipped_lookup_depth() {
+        // cube-cli dump-tables ships a depth-7 lookup table (~48MB packed)
+        // rather than the depth-9 table this crate's own single-solution
+        // DominoSolver documents needing (~582MB, since the domino
+        // subgroup's lookup table doesn't saturate the way the prune
+        // tables' reduced feature spaces do — it just keeps growing
+        // ~5.5x per depth). This is the regression test proving that
+        // trade-off actually holds for DominoSolverMulti at its default
+        // settings, on the same nine seeds that first exposed the phase-2
+        // reach problem.
+        let seeds: [u64; 9] = [
+            3380776849, 361947764, 3223725655, 2781001427, 1813784697, 806554406, 2629966899,
+            3510103874, 2424464043,
+        ];
+        let table = moves();
+
+        for seed in seeds {
+            let (_, state) = cube_core::scramble(cube_core::ScrambleSettings {
+                seed,
+                move_count_min: 20,
+                move_count_max: 30,
+            });
+
+            let mut solver = DominoSolverMulti::new(shared_prune(), shared_shipped_lookup());
+            let solution = solver.solve(state).unwrap_or_else(|| panic!("seed {seed} should solve"));
+
+            let mut check = state;
+            for &index in &solution {
+                check = make_move(&table[index as usize], check);
+            }
+            assert!(check.is_solved(), "seed {seed}");
+        }
+    }
+
+    #[test]
     fn merge_cancels_opposite_quarter_turns() {
         let table = moves();
         // R (1 quarter turn) then R' (3 quarter turns): sum mod 4 = 0, cancel.
@@ -632,5 +702,3 @@ mod tests {
         }
     }
 }
-
-
