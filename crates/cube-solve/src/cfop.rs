@@ -88,7 +88,9 @@ fn cfop_score(state: &CubeState, moves_used: u8) -> i64 {
 /// away from solved. Orientation is checked for the last layer; placement
 /// doesn't matter yet, since PLL fixes that.
 fn is_oll_solved(state: &CubeState) -> bool {
-    cross_edges().chain(f2l_edges()).all(|slot| state.edge(slot) == slot as u64)
+    cross_edges()
+        .chain(f2l_edges())
+        .all(|slot| state.edge(slot) == slot as u64)
         && f2l_corners().all(|slot| state.corner(slot) == slot as u64)
         && oll_edges().all(|slot| state.edge_orientation(slot) == 0)
         && oll_corners().all(|slot| state.corner_orientation(slot) == 0)
@@ -109,7 +111,13 @@ fn search(
         if !allowed_after(mv, prev) {
             continue;
         }
-        let candidate = search(make_move(mv, state), depth_remaining - 1, moves_used + 1, Some(mv), table);
+        let candidate = search(
+            make_move(mv, state),
+            depth_remaining - 1,
+            moves_used + 1,
+            Some(mv),
+            table,
+        );
         if candidate > best {
             best = candidate;
         }
@@ -195,7 +203,7 @@ impl Solver for CfopSolver<'_> {
 
             let root_score = cfop_score(&state, 0);
             let mut committed = None;
-            for depth in self.min_depth..=self.max_depth {
+            for depth in self.min_depth.max(1)..=self.max_depth {
                 let (mv_index, best_score) = best_first_move(state, depth, table);
                 if best_score > root_score {
                     committed = Some(mv_index);
@@ -295,7 +303,9 @@ mod tests {
             endgame_lookup: &lookup,
             endgame_forward_depth: 4,
         };
-        let solution = solver.solve_endgame(state).expect("T-perm should be within reach");
+        let solution = solver
+            .solve_endgame(state)
+            .expect("T-perm should be within reach");
 
         let table = moves();
         let mut check = state;
@@ -307,9 +317,9 @@ mod tests {
 
     #[test]
     fn full_pipeline_solves_a_six_move_scramble_at_realistic_depth() {
-        // min_depth must cover the true remaining distance to avoid the same
-        // premature-commitment plateau GreedySolver hits at shallow depths —
-        // see GreedySolver's equivalent test for the full explanation.
+        //min_depth must cover the true remaining distance to avoid the same
+        //premature-commitment plateau GreedySolver hits at shallow depths —
+        //see GreedySolver's equivalent test for the full explanation.
         let lookup = LookupTable::build(6);
         let state = apply("B' R F U2 F2 L'");
 
@@ -332,10 +342,7 @@ mod tests {
 
     #[test]
     fn full_pipeline_solves_a_short_scramble() {
-        // Small depths keep this fast — proves the phase switch wires
-        // together correctly, not that CFOP handles a full-size scramble
-        // quickly (that needs the real min_depth=6 and, practically, the
-        // root-level parallelism a later commit adds).
+        //a short scramble is enough to check the switch to the endgame
         let lookup = LookupTable::build(5);
         let state = apply("R U F");
 
@@ -354,5 +361,15 @@ mod tests {
             check = make_move(&table[index as usize], check);
         }
         assert!(check.is_solved());
+    }
+
+    #[test]
+    fn zero_depth_does_not_expand_the_root() {
+        let lookup = LookupTable::build(0);
+        let mut solver = CfopSolver::new(&lookup);
+        solver.min_depth = 0;
+        solver.max_depth = 0;
+        let state = make_move(&moves()[3], CubeState::SOLVED);
+        assert_eq!(solver.solve(state), None);
     }
 }

@@ -125,9 +125,9 @@ pub fn make_move(mv: &Move, state: CubeState) -> CubeState {
     let edges = mv.edge_shift.apply(state.edges ^ mv.edge_flip_mask);
     let corners = mv.corner_shift.apply(state.corners);
 
-    // Permute the corner twists. The shifts below can push bits out of the
-    // orientation fields; `apply_mask` discards those, and also restricts the
-    // update to the four slots this move actually touched.
+    //permute the corner twists. The shifts below can push bits out of the
+    //orientation fields; `apply_mask` discards those, and also restricts the
+    //update to the four slots this move actually touched.
     let twists = corners & CORNER_ORIENTATION_MASK;
     let twists = match mv.corner_reorient {
         CornerReorient::UpDown => (twists << 1) | (twists >> 1),
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn corner_twist_permutations() {
-        // Exercise the branchless twist transforms on a single slot.
+        //exercise the branchless twist transforms on a single slot.
         let twist = |o: u64, case: CornerReorient| -> u64 {
             let packed = o << 3;
             let t = packed & CORNER_ORIENTATION_MASK;
@@ -188,14 +188,18 @@ mod tests {
             (CornerReorient::None, [0, 1, 2]),
         ] {
             for o in 0..3u64 {
-                assert_eq!(twist(o, case), expected[o as usize], "{case:?} on twist {o}");
+                assert_eq!(
+                    twist(o, case),
+                    expected[o as usize],
+                    "{case:?} on twist {o}"
+                );
             }
         }
     }
 
     #[test]
     fn bit_shift_entry_wraps() {
-        // Slot 11 -> slot 0 must rotate, not shift off the end.
+        //slot 11 -> slot 0 must rotate, not shift off the end.
         let (mask, rot) = bit_shift_entry(11, 0);
         assert_eq!(mask, ENTRY_MASK);
         assert_eq!(rot, 64 - 55);

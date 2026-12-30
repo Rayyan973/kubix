@@ -3,7 +3,11 @@ use crate::lookup::LookupTable;
 use crate::pruning::allowed_after;
 use crate::sandwich;
 use crate::Solver;
-use cube_core::{make_move, moves, CubeState, Move, CORNER_ORIENTATION_MASK, EDGE_ORIENTATION_MASK};
+use cube_core::{
+    make_move, moves, CubeState, Move, CORNER_ORIENTATION_MASK, EDGE_ORIENTATION_MASK,
+};
+
+type PruneMap = FxHashMap<(u64, u64), u8>;
 
 /// Move indices making up the domino subgroup G1 = <U, D, L2, R2, F2, B2>.
 /// Once reduced into G1, no quarter turn of L/R/F/B is ever needed again.
@@ -11,7 +15,10 @@ pub const DOMINO_MOVE_INDICES: [u8; 10] = [6, 7, 8, 9, 10, 11, 2, 5, 14, 17];
 
 pub fn domino_moves() -> Vec<Move> {
     let table = moves();
-    DOMINO_MOVE_INDICES.iter().map(|&i| table[i as usize]).collect()
+    DOMINO_MOVE_INDICES
+        .iter()
+        .map(|&i| table[i as usize])
+        .collect()
 }
 
 /// True once the cube is inside G1: every edge oriented, every corner
@@ -72,7 +79,7 @@ fn build_reduced_table(
     initial: (u64, u64),
     evolve_a: impl Fn(&Move, u64) -> u64,
     evolve_b: impl Fn(&Move, u64) -> u64,
-) -> FxHashMap<(u64, u64), u8> {
+) -> PruneMap {
     let table = moves();
     let mut depths = FxHashMap::default();
     depths.insert(initial, 0u8);
@@ -107,9 +114,9 @@ fn build_reduced_table(
 /// problem), so the tightest lower bound among them is still a valid lower
 /// bound, and IDA* stays correct while pruning far more than any one alone.
 pub struct DominoPruneTables {
-    edge_eslice: FxHashMap<(u64, u64), u8>,
-    corner_eslice: FxHashMap<(u64, u64), u8>,
-    edge_corner: FxHashMap<(u64, u64), u8>,
+    edge_eslice: PruneMap,
+    corner_eslice: PruneMap,
+    edge_corner: PruneMap,
 }
 
 impl DominoPruneTables {
@@ -117,9 +124,21 @@ impl DominoPruneTables {
         let initial_eslice = slot_bit(4) | slot_bit(5) | slot_bit(6) | slot_bit(7);
 
         DominoPruneTables {
-            edge_eslice: build_reduced_table((0, initial_eslice), evolve_edge_orientation, evolve_e_slice),
-            corner_eslice: build_reduced_table((0, initial_eslice), evolve_corner_orientation, evolve_e_slice),
-            edge_corner: build_reduced_table((0, 0), evolve_edge_orientation, evolve_corner_orientation),
+            edge_eslice: build_reduced_table(
+                (0, initial_eslice),
+                evolve_edge_orientation,
+                evolve_e_slice,
+            ),
+            corner_eslice: build_reduced_table(
+                (0, initial_eslice),
+                evolve_corner_orientation,
+                evolve_e_slice,
+            ),
+            edge_corner: build_reduced_table(
+                (0, 0),
+                evolve_edge_orientation,
+                evolve_corner_orientation,
+            ),
         }
     }
 
@@ -138,9 +157,9 @@ impl DominoPruneTables {
     /// reconstruct from a serialized file. See `LookupTable::from_depths`
     /// for the same idea on the phase-2 table.
     pub(crate) fn from_maps(
-        edge_eslice: FxHashMap<(u64, u64), u8>,
-        corner_eslice: FxHashMap<(u64, u64), u8>,
-        edge_corner: FxHashMap<(u64, u64), u8>,
+        edge_eslice: PruneMap,
+        corner_eslice: PruneMap,
+        edge_corner: PruneMap,
     ) -> Self {
         DominoPruneTables {
             edge_eslice,
@@ -149,13 +168,7 @@ impl DominoPruneTables {
         }
     }
 
-    pub(crate) fn maps(
-        &self,
-    ) -> (
-        &FxHashMap<(u64, u64), u8>,
-        &FxHashMap<(u64, u64), u8>,
-        &FxHashMap<(u64, u64), u8>,
-    ) {
+    pub(crate) fn maps(&self) -> (&PruneMap, &PruneMap, &PruneMap) {
         (&self.edge_eslice, &self.corner_eslice, &self.edge_corner)
     }
 }
@@ -180,7 +193,15 @@ fn phase1_search(
             continue;
         }
         path.push(mv.index);
-        if phase1_search(make_move(mv, state), bound, moves_used + 1, Some(mv), table, prune, path) {
+        if phase1_search(
+            make_move(mv, state),
+            bound,
+            moves_used + 1,
+            Some(mv),
+            table,
+            prune,
+            path,
+        ) {
             return true;
         }
         path.pop();
@@ -263,10 +284,24 @@ impl Solver for DominoSolver<'_> {
 /// restricted to the 10 domino moves. A free function (not a method) so the
 /// multi-solution search below can call it once per phase-1 candidate
 /// without needing a `DominoSolver` to hang it off of.
-fn solve_phase2(state: CubeState, lookup: &LookupTable, forward_depth: u8, ceiling: Option<u8>) -> Option<Vec<u8>> {
+fn solve_phase2(
+    state: CubeState,
+    lookup: &LookupTable,
+    forward_depth: u8,
+    ceiling: Option<u8>,
+) -> Option<Vec<u8>> {
     let domino_table = domino_moves();
     let mut best: Option<(u8, Vec<u8>)> = None;
-    sandwich::search(state, forward_depth, None, &domino_table, lookup, &mut Vec::new(), &mut best, ceiling);
+    sandwich::search(
+        state,
+        forward_depth,
+        None,
+        &domino_table,
+        lookup,
+        &mut Vec::new(),
+        &mut best,
+        ceiling,
+    );
 
     let (_, forward_path) = best?;
     let table = moves();
@@ -318,7 +353,17 @@ fn enumerate_phase1_solutions(
                 continue;
             }
             path.push(mv.index);
-            recurse(make_move(mv, state), bound, moves_used + 1, Some(mv), table, prune, path, solutions, cap);
+            recurse(
+                make_move(mv, state),
+                bound,
+                moves_used + 1,
+                Some(mv),
+                table,
+                prune,
+                path,
+                solutions,
+                cap,
+            );
             path.pop();
             if solutions.len() >= cap {
                 return;
@@ -328,7 +373,17 @@ fn enumerate_phase1_solutions(
 
     let table = moves();
     let mut solutions = Vec::new();
-    recurse(state, bound, 0, None, table, prune, &mut Vec::new(), &mut solutions, cap);
+    recurse(
+        state,
+        bound,
+        0,
+        None,
+        table,
+        prune,
+        &mut Vec::new(),
+        &mut solutions,
+        cap,
+    );
     solutions
 }
 
@@ -395,15 +450,16 @@ impl Solver for DominoSolverMulti<'_> {
         let shortest = solve_phase1(state, self.prune, self.phase1_max_bound)?.len() as u8;
         let search_bound = (shortest + self.extra_depth).min(self.phase1_max_bound);
 
-        let candidates = enumerate_phase1_solutions(state, self.prune, search_bound, self.max_phase1_solutions);
+        let candidates =
+            enumerate_phase1_solutions(state, self.prune, search_bound, self.max_phase1_solutions);
         let table = moves();
         let mut best: Option<Vec<u8>> = None;
 
         for phase1 in candidates {
             if let Some(ref best_solution) = best {
-                // Even a same-face merge only ever saves one move, so a
-                // phase-1 length already at or past the current best minus 1
-                // can't possibly produce a shorter total.
+                //even a same-face merge only ever saves one move, so a
+                //phase-1 length already at or past the current best minus 1
+                //can't possibly produce a shorter total.
                 if phase1.len() as u8 + 1 >= best_solution.len() as u8 {
                     continue;
                 }
@@ -414,16 +470,20 @@ impl Solver for DominoSolverMulti<'_> {
                 reduced_state = make_move(&table[index as usize], reduced_state);
             }
 
-            // A phase-2 total >= best_len - phase1_len + 1 (allowing 1 slack
-            // for a possible same-face merge) can't produce a shorter
-            // overall solution, so the search doesn't need to fully explore
-            // it — this is what makes trying many candidates tractable.
+            //A phase-2 total >= best_len - phase1_len + 1 (allowing 1 slack
+            //for a possible same-face merge) can't produce a shorter
+            //overall solution, so the search doesn't need to fully explore
+            //it — this is what makes trying many candidates tractable.
             let ceiling = best
                 .as_ref()
                 .map(|b| (b.len() as u8).saturating_sub(phase1.len() as u8) + 1);
 
-            let Some(phase2) = solve_phase2(reduced_state, self.phase2_lookup, self.phase2_forward_depth, ceiling)
-            else {
+            let Some(phase2) = solve_phase2(
+                reduced_state,
+                self.phase2_lookup,
+                self.phase2_forward_depth,
+                ceiling,
+            ) else {
                 continue;
             };
 
@@ -500,8 +560,8 @@ mod tests {
 
     #[test]
     fn domino_moves_alone_stay_domino_reduced() {
-        // Every generator of G1 must fix the reduction property, or the
-        // subgroup isn't actually closed under them.
+        //every generator of G1 must fix the reduction property, or the
+        //subgroup isn't actually closed under them.
         for &index in &DOMINO_MOVE_INDICES {
             let table = moves();
             let state = make_move(&table[index as usize], CubeState::SOLVED);
@@ -516,15 +576,24 @@ mod tests {
 
     #[test]
     fn heuristic_is_admissible_against_known_short_solutions() {
-        // A single quarter turn of a non-domino face (R/L/F/B — U and D are
-        // themselves in G1, so they don't count) needs exactly 1 move to
-        // undo: the move's own inverse. The heuristic must never
-        // overestimate, and here it can't underestimate to 0 either (the
-        // state genuinely isn't reduced), so this pins it exactly.
+        //A single quarter turn of a non-domino face (R/L/F/B — U and D are
+        //themselves in G1, so they don't count) needs exactly 1 move to
+        //undo: the move's own inverse. The heuristic must never
+        //overestimate, and here it can't underestimate to 0 either (the
+        //state genuinely isn't reduced), so this pins it exactly.
         let prune = shared_prune();
         for notation in ["R", "F", "L", "B"] {
             let state = apply(notation);
             assert_eq!(prune.heuristic(&state), 1, "{notation}");
+        }
+    }
+
+    #[test]
+    fn heuristic_never_exceeds_exact_distance_through_depth_four() {
+        let prune = shared_prune();
+        let lookup = LookupTable::build(4);
+        for (state, distance) in lookup.entries() {
+            assert!(prune.heuristic(&state) <= distance, "{state:?}");
         }
     }
 
@@ -558,11 +627,11 @@ mod tests {
 
     #[test]
     fn full_pipeline_solves_real_scrambles_at_the_documented_depth() {
-        // These nine seeds (20-30 move scrambles) all failed with a shallow
-        // phase-2 reach (lookup depth 6 + forward depth 4 = 10) even though
-        // phase 1 reduced every one of them in 8-10 moves — this is the
-        // regression test for that finding, pinned at the depth that fixed
-        // it (lookup depth 9 + forward depth 6 = 15).
+        //these nine seeds (20-30 move scrambles) all failed with a shallow
+        //phase-2 reach (lookup depth 6 + forward depth 4 = 10) even though
+        //phase 1 reduced every one of them in 8-10 moves — this is the
+        //regression test for that finding, pinned at the depth that fixed
+        //it (lookup depth 9 + forward depth 6 = 15).
         let seeds: [u64; 9] = [
             3380776849, 361947764, 3223725655, 2781001427, 1813784697, 806554406, 2629966899,
             3510103874, 2424464043,
@@ -577,28 +646,26 @@ mod tests {
             });
 
             let mut solver = DominoSolver::new(shared_prune(), shared_phase2_lookup());
-            let solution = solver.solve(state).unwrap_or_else(|| panic!("seed {seed} should solve"));
+            let solution = solver
+                .solve(state)
+                .unwrap_or_else(|| panic!("seed {seed} should solve"));
 
             let mut check = state;
             for &index in &solution {
                 check = make_move(&table[index as usize], check);
             }
             assert!(check.is_solved(), "seed {seed}");
-            assert!(solution.len() <= 25, "seed {seed}: {} moves, expected a domino-ish length", solution.len());
+            assert!(
+                solution.len() <= 25,
+                "seed {seed}: {} moves, expected a domino-ish length",
+                solution.len()
+            );
         }
     }
 
     #[test]
     fn multi_solve_works_at_the_shipped_lookup_depth() {
-        // cube-cli dump-tables ships a depth-7 lookup table (~48MB packed)
-        // rather than the depth-9 table this crate's own single-solution
-        // DominoSolver documents needing (~582MB, since the domino
-        // subgroup's lookup table doesn't saturate the way the prune
-        // tables' reduced feature spaces do — it just keeps growing
-        // ~5.5x per depth). This is the regression test proving that
-        // trade-off actually holds for DominoSolverMulti at its default
-        // settings, on the same nine seeds that first exposed the phase-2
-        // reach problem.
+        //check the smaller depth 7 table against the same nine scrambles
         let seeds: [u64; 9] = [
             3380776849, 361947764, 3223725655, 2781001427, 1813784697, 806554406, 2629966899,
             3510103874, 2424464043,
@@ -613,7 +680,9 @@ mod tests {
             });
 
             let mut solver = DominoSolverMulti::new(shared_prune(), shared_shipped_lookup());
-            let solution = solver.solve(state).unwrap_or_else(|| panic!("seed {seed} should solve"));
+            let solution = solver
+                .solve(state)
+                .unwrap_or_else(|| panic!("seed {seed} should solve"));
 
             let mut check = state;
             for &index in &solution {
@@ -626,7 +695,7 @@ mod tests {
     #[test]
     fn merge_cancels_opposite_quarter_turns() {
         let table = moves();
-        // R (1 quarter turn) then R' (3 quarter turns): sum mod 4 = 0, cancel.
+        //R (1 quarter turn) then R' (3 quarter turns): sum mod 4 = 0, cancel.
         let merged = merge_same_face(vec![3], vec![4], table);
         assert_eq!(merged, Vec::<u8>::new());
     }
@@ -634,7 +703,7 @@ mod tests {
     #[test]
     fn merge_combines_same_face_quarter_turns() {
         let table = moves();
-        // R (1 quarter turn) then R (1 quarter turn) again: combine to R2.
+        //R (1 quarter turn) then R (1 quarter turn) again: combine to R2.
         let merged = merge_same_face(vec![3], vec![3], table);
         assert_eq!(merged, vec![5]); // R2 is move index 5
     }
@@ -664,8 +733,8 @@ mod tests {
             assert!(is_domino_reduced(&check));
         }
 
-        // With slack beyond the optimal depth, there should be more than
-        // just the single shortest solution to choose from.
+        //with slack beyond the optimal depth, there should be more than
+        //just the single shortest solution to choose from.
         assert!(solutions.len() > 1);
     }
 
@@ -685,8 +754,12 @@ mod tests {
                 move_count_max: 30,
             });
 
-            let single_solution = single.solve(state).expect("single-solution solve should succeed");
-            let multi_solution = multi.solve(state).expect("multi-solution solve should succeed");
+            let single_solution = single
+                .solve(state)
+                .expect("single-solution solve should succeed");
+            let multi_solution = multi
+                .solve(state)
+                .expect("multi-solution solve should succeed");
 
             let mut check = state;
             for &index in &multi_solution {

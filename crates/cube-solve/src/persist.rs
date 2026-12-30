@@ -42,9 +42,27 @@ pub fn serialize_domino_solver(prune: &DominoPruneTables, lookup: &LookupTable) 
     out.push(FORMAT_VERSION);
 
     let (edge_eslice, corner_eslice, edge_corner) = prune.maps();
-    write_packed_map(&mut out, edge_eslice, gather_bit4_of_12, gather_bit4_of_12, 12);
-    write_packed_map(&mut out, corner_eslice, gather_corner_orientation, gather_bit4_of_12, 16);
-    write_packed_map(&mut out, edge_corner, gather_bit4_of_12, gather_corner_orientation, 12);
+    write_packed_map(
+        &mut out,
+        edge_eslice,
+        gather_bit4_of_12,
+        gather_bit4_of_12,
+        12,
+    );
+    write_packed_map(
+        &mut out,
+        corner_eslice,
+        gather_corner_orientation,
+        gather_bit4_of_12,
+        16,
+    );
+    write_packed_map(
+        &mut out,
+        edge_corner,
+        gather_bit4_of_12,
+        gather_corner_orientation,
+        12,
+    );
 
     out.push(lookup.max_depth);
     let allowed = lookup.allowed_moves();
@@ -67,7 +85,10 @@ pub fn deserialize_domino_solver(bytes: &[u8]) -> (DominoPruneTables, LookupTabl
     let magic = r.bytes(4);
     assert_eq!(magic, MAGIC, "not a kubix solver-table file");
     let version = r.u8();
-    assert_eq!(version, FORMAT_VERSION, "unsupported solver-table format version {version}");
+    assert_eq!(
+        version, FORMAT_VERSION,
+        "unsupported solver-table format version {version}"
+    );
 
     let edge_eslice = read_packed_map(&mut r, scatter_bit4_of_12, scatter_bit4_of_12, 12);
     let corner_eslice = read_packed_map(&mut r, scatter_corner_orientation, scatter_bit4_of_12, 16);
@@ -79,6 +100,7 @@ pub fn deserialize_domino_solver(bytes: &[u8]) -> (DominoPruneTables, LookupTabl
     let table = moves();
     let allowed_moves: Vec<_> = (0..move_count).map(|_| table[r.u8() as usize]).collect();
     let depths = read_state_map(&mut r);
+    assert_eq!(r.pos, bytes.len(), "unexpected trailing solver data");
     let lookup = LookupTable::from_depths(max_depth, allowed_moves, depths);
 
     (prune, lookup)
@@ -151,7 +173,7 @@ fn read_packed_map(
     scatter_b: fn(u32) -> u64,
     bits_a: u32,
 ) -> FxHashMap<(u64, u64), u8> {
-    let count = r.u32();
+    let count = r.entry_count(5);
     let mut map = FxHashMap::with_capacity_and_hasher(count as usize, Default::default());
     let mask_a = (1u32 << bits_a) - 1;
     for _ in 0..count {
@@ -174,7 +196,7 @@ fn write_state_map(out: &mut Vec<u8>, entries: impl ExactSizeIterator<Item = (Cu
 }
 
 fn read_state_map(r: &mut Reader) -> FxHashMap<CubeState, u8> {
-    let count = r.u32();
+    let count = r.entry_count(17);
     let mut map = FxHashMap::with_capacity_and_hasher(count as usize, Default::default());
     for _ in 0..count {
         let edges = r.u64();
@@ -202,6 +224,16 @@ impl<'a> Reader<'a> {
         let slice = &self.bytes[self.pos..self.pos + n];
         self.pos += n;
         slice
+    }
+
+    fn entry_count(&mut self, size: usize) -> u32 {
+        let count = self.u32();
+        //check the length before reserving space for the entire map
+        assert!(
+            count as usize <= (self.bytes.len() - self.pos) / size,
+            "truncated solver table"
+        );
+        count
     }
 
     fn u8(&mut self) -> u8 {
@@ -242,17 +274,24 @@ mod tests {
             for value in 0..3u64 {
                 let sparse = value << (slot * 5 + 3);
                 let dense = gather_corner_orientation(sparse);
-                assert_eq!(scatter_corner_orientation(dense), sparse, "slot {slot} value {value}");
+                assert_eq!(
+                    scatter_corner_orientation(dense),
+                    sparse,
+                    "slot {slot} value {value}"
+                );
             }
         }
-        assert_eq!(scatter_corner_orientation(gather_corner_orientation(CORNER_ORIENTATION_MASK)), CORNER_ORIENTATION_MASK);
+        assert_eq!(
+            scatter_corner_orientation(gather_corner_orientation(CORNER_ORIENTATION_MASK)),
+            CORNER_ORIENTATION_MASK
+        );
     }
 
     #[test]
     fn round_trip_preserves_solving_behaviour() {
-        // Small depths keep this fast — this only needs to prove the byte
-        // format round-trips correctly, not exercise realistic table sizes
-        // (dump-tables + the actual shipped file cover that).
+        //small depths keep this fast — this only needs to prove the byte
+        //format round-trips correctly, not exercise realistic table sizes
+        //(dump-tables + the actual shipped file cover that).
         let prune = DominoPruneTables::build();
         let lookup = LookupTable::build_with_moves(6, domino_moves());
 
@@ -277,6 +316,15 @@ mod tests {
             check = make_move(&table[index as usize], check);
         }
         assert!(check.is_solved());
+    }
+
+    #[test]
+    #[should_panic(expected = "truncated solver table")]
+    fn rejects_impossible_entry_counts_before_allocating() {
+        let mut bytes = MAGIC.to_vec();
+        bytes.push(FORMAT_VERSION);
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        deserialize_domino_solver(&bytes);
     }
 
     #[test]

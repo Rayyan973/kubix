@@ -1,11 +1,12 @@
-//! WebAssembly facade over `cube-core` (and later `cube-solve`).
+//! WebAssembly bindings for the move engine and domino solver.
 //!
-//! The packed state never crosses into JavaScript. `Cube` owns it and exposes
-//! per-slot views, so the frontend deals in plain byte arrays and move indices
-//! and there is exactly one source of truth for cube state.
+//! The worker gets a snapshot of the two packed words as four u32s.
 
 use cube_core::{make_move, move_axis, moves, CubeState, MOVE_COUNT, MOVE_NAMES};
-use cube_solve::{deserialize_domino_solver, domino_moves, DominoPruneTables, DominoSolverMulti, LookupTable, Solver};
+use cube_solve::{
+    deserialize_domino_solver, domino_moves, DominoPruneTables, DominoSolverMulti, LookupTable,
+    Solver,
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(start)]
@@ -154,22 +155,8 @@ pub fn parse_moves(notation: &str) -> Option<Vec<u8>> {
 /// Owns the domino solver's two precomputed tables, built once and reused
 /// across many `solve()` calls.
 ///
-/// Prefer `from_bytes` over `new`: building from scratch takes ~30s natively
-/// and much longer through WASM (measured at ~137s through this exact
-/// binding in Node — HashMap-heavy code pays disproportionate WASM
-/// overhead). `cube-cli dump-tables` builds the tables once and serializes
-/// them (see `cube_solve::persist`); the frontend fetches that file and
-/// calls `from_bytes`, which is just reading bytes into hash maps — no
-/// search involved, so it's fast regardless of platform. `new` still exists
-/// as a from-scratch fallback (e.g. if the fetch fails) and for native/dev
-/// use via cube-cli.
-///
-/// `new`'s lookup table is intentionally deeper (depth 9) than what
-/// `dump-tables` ships by default (depth 7): a from-scratch build pays the
-/// cost once regardless of depth, so it uses the depth `DominoSolver`'s own
-/// docs recommend for single-solution reliability, which happens to be more
-/// margin than `DominoSolverMulti` (what `solve` below actually uses)
-/// strictly needs.
+/// Load the precomputed tables with `from_bytes` in the browser.
+/// The native constructor builds a deeper phase 2 lookup from scratch.
 #[wasm_bindgen]
 pub struct DominoSolverHandle {
     prune: DominoPruneTables,
@@ -205,7 +192,13 @@ impl DominoSolverHandle {
     /// cornersHigh]` packing `Cube.packed()` returns, so the frontend never
     /// needs to touch a `u64`/`BigInt` to call this. Returns an empty array
     /// if no solution was found within this solver's search limits.
-    pub fn solve(&self, edges_low: u32, edges_high: u32, corners_low: u32, corners_high: u32) -> Vec<u8> {
+    pub fn solve(
+        &self,
+        edges_low: u32,
+        edges_high: u32,
+        corners_low: u32,
+        corners_high: u32,
+    ) -> Vec<u8> {
         let edges = edges_low as u64 | ((edges_high as u64) << 32);
         let corners = corners_low as u64 | ((corners_high as u64) << 32);
         let state = CubeState::new(edges, corners);

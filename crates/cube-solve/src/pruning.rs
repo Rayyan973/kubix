@@ -32,7 +32,7 @@ mod tests {
     #[test]
     fn same_face_is_forbidden() {
         let table = moves();
-        // R, R', R2 all share a face index.
+        //R, R', R2 all share a face index.
         let r = &table[3];
         let r_prime = &table[4];
         assert!(!allowed_after(r_prime, Some(r)));
@@ -43,7 +43,7 @@ mod tests {
         let table = moves();
         let u = table.iter().find(|m| m.index == 9).unwrap();
         let d = table.iter().find(|m| m.index == 6).unwrap();
-        // U and D are opposite faces; exactly one ordering should be allowed.
+        //U and D are opposite faces; exactly one ordering should be allowed.
         assert_ne!(allowed_after(u, Some(d)), allowed_after(d, Some(u)));
     }
 

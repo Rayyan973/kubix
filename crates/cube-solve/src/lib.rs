@@ -11,8 +11,8 @@ mod sandwich;
 pub use cfop::CfopSolver;
 pub use dfs::{count_nodes_at_depth, solve_naive};
 pub use domino::{
-    domino_moves, is_domino_reduced, solve_phase1, DominoPruneTables, DominoSolver, DominoSolverMulti,
-    DOMINO_MOVE_INDICES,
+    domino_moves, is_domino_reduced, solve_phase1, DominoPruneTables, DominoSolver,
+    DominoSolverMulti, DOMINO_MOVE_INDICES,
 };
 pub use fxhash::{FxBuildHasher, FxHashMap};
 pub use greedy::GreedySolver;

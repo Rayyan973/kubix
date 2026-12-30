@@ -97,14 +97,28 @@ impl fmt::Debug for CubeState {
             if slot > 0 {
                 write!(f, " ")?;
             }
-            write!(f, "{}{}", self.edge_id(slot), if self.edge_orientation(slot) == 1 { "'" } else { "" })?;
+            write!(
+                f,
+                "{}{}",
+                self.edge_id(slot),
+                if self.edge_orientation(slot) == 1 {
+                    "'"
+                } else {
+                    ""
+                }
+            )?;
         }
         write!(f, "], corners: [")?;
         for slot in 0..CORNER_COUNT {
             if slot > 0 {
                 write!(f, " ")?;
             }
-            write!(f, "{}.{}", self.corner_id(slot), self.corner_orientation(slot))?;
+            write!(
+                f,
+                "{}.{}",
+                self.corner_id(slot),
+                self.corner_orientation(slot)
+            )?;
         }
         write!(f, "] }}")
     }
@@ -116,8 +130,8 @@ mod tests {
 
     #[test]
     fn solved_constants_match_the_original() {
-        // Literals lifted verbatim from CubeState.cs, as a transcription check
-        // on the `solved()` const fn.
+        //literals lifted verbatim from CubeState.cs, as a transcription check
+        //on the `solved()` const fn.
         assert_eq!(
             CubeState::SOLVED_EDGES,
             0b_01011_01010_01001_01000_00111_00110_00101_00100_00011_00010_00001_00000

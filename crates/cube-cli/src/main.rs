@@ -1,27 +1,72 @@
-//! Native harness for `cube-core`: reproduce a scramble from a seed, or
-//! benchmark raw move-application throughput. No solver lives here yet —
-//! this is the "prove the move engine is fast" step the Kociemba-style
-//! solvers in Phase C will be built on top of.
+//! Seeded scrambles, solver benchmarks and table generation.
 
 use cube_core::{make_move, moves, CubeState, Rng};
 use cube_solve::{
-    domino_moves, serialize_domino_solver, CfopSolver, DominoPruneTables, DominoSolver, DominoSolverMulti,
-    GreedySolver, LookupTable, Solver,
+    domino_moves, serialize_domino_solver, CfopSolver, DominoPruneTables, DominoSolver,
+    DominoSolverMulti, GreedySolver, LookupTable, Solver,
 };
 use std::fs;
 use std::time::Instant;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("scramble") => run_scramble(&args[1..]),
-        Some("bench-moves") => run_bench_moves(&args[1..]),
-        Some("bench-search") => run_bench_search(&args[1..]),
-        Some("bench") => run_bench(&args[1..]),
-        Some("bench-lookup") => run_bench_lookup(&args[1..]),
-        Some("dump-tables") => run_dump_tables(&args[1..]),
-        _ => print_usage(),
+    let Some((command, args)) = args.split_first() else {
+        print_usage();
+        return;
+    };
+    if command == "--help" || command == "-h" {
+        print_usage();
+        return;
     }
+
+    let flags: &[&str] = match command.as_str() {
+        "scramble" => &["--seed", "--min", "--max"],
+        "bench-moves" => &["--seed", "--iterations"],
+        "bench-search" | "bench-lookup" => &["--depth"],
+        "bench" => &[
+            "--solver",
+            "--runs",
+            "--seed",
+            "--min",
+            "--max",
+            "--greedy-min",
+            "--greedy-max",
+            "--cfop-min",
+            "--cfop-max",
+            "--endgame-depth",
+            "--domino-lookup-depth",
+            "--domino-forward-depth",
+        ],
+        "dump-tables" => &["--out", "--lookup-depth"],
+        _ => fail(&format!("unknown command: {command}")),
+    };
+    for (i, pair) in args.chunks(2).enumerate() {
+        let name = &pair[0];
+        if !flags.contains(&name.as_str()) {
+            fail(&format!("unknown option for {command}: {name}"));
+        }
+        if args[..2 * i].iter().step_by(2).any(|arg| arg == name) {
+            fail(&format!("duplicate option: {name}"));
+        }
+        if pair.len() < 2 || pair[1].is_empty() || pair[1].starts_with("--") {
+            fail(&format!("missing value for {name}"));
+        }
+    }
+
+    match command.as_str() {
+        "scramble" => run_scramble(args),
+        "bench-moves" => run_bench_moves(args),
+        "bench-search" => run_bench_search(args),
+        "bench" => run_bench(args),
+        "bench-lookup" => run_bench_lookup(args),
+        "dump-tables" => run_dump_tables(args),
+        _ => unreachable!(),
+    }
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
 }
 
 fn print_usage() {
@@ -37,22 +82,27 @@ fn print_usage() {
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
+    args.chunks_exact(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].clone())
 }
 
 fn flag_or<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
-    flag(args, name)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    let Some(value) = flag(args, name) else {
+        return default;
+    };
+    value
+        .parse()
+        .unwrap_or_else(|_| fail(&format!("invalid value for {name}: {value}")))
 }
 
 fn run_scramble(args: &[String]) {
     let seed: u64 = flag_or(args, "--seed", 0);
     let move_count_min: u32 = flag_or(args, "--min", 20);
     let move_count_max: u32 = flag_or(args, "--max", 30);
+    if move_count_min > move_count_max {
+        fail("--min cannot exceed --max");
+    }
 
     let (sequence, state) = cube_core::scramble(cube_core::ScrambleSettings {
         seed,
@@ -77,6 +127,10 @@ fn run_bench_moves(args: &[String]) {
     let seed: u64 = flag_or(args, "--seed", 1);
     let iterations: u64 = flag_or(args, "--iterations", 50_000_000);
 
+    if iterations == 0 {
+        fail("--iterations must be positive");
+    }
+
     let mut rng = Rng::new(seed);
     let mut state = CubeState::SOLVED;
     let table = moves();
@@ -90,7 +144,7 @@ fn run_bench_moves(args: &[String]) {
 
     let rate = iterations as f64 / elapsed.as_secs_f64();
     println!("{iterations} moves in {elapsed:?} ({rate:.0} moves/sec)");
-    println!("final state solved: {}", state.is_solved()); // sink, keeps the loop from being optimized away
+    println!("final state solved: {}", state.is_solved()); //keep the result observable
 }
 
 /// Exhaustively counts pruned-search nodes at `--depth` from solved, and
@@ -117,39 +171,36 @@ fn run_bench(args: &[String]) {
     let seed: u64 = flag_or(args, "--seed", 1);
     let move_count_min: u32 = flag_or(args, "--min", 20);
     let move_count_max: u32 = flag_or(args, "--max", 30);
+    if move_count_min > move_count_max {
+        fail("--min cannot exceed --max");
+    }
 
-    // The original's 6/7/8 escalation is single-threaded here (root-level
-    // parallelism is a later commit) and a depth-8 search alone is ~1.3B
-    // nodes, so default to shallower depths for a benchmark run that
-    // finishes in reasonable time; override with --greedy-min/--greedy-max
-    // (and the --cfop-* / --endgame-depth equivalents).
+    //a depth 8 search visits over a billion nodes on one thread
     let greedy_min: u8 = flag_or(args, "--greedy-min", 5);
     let greedy_max: u8 = flag_or(args, "--greedy-max", 6);
     let cfop_min: u8 = flag_or(args, "--cfop-min", 5);
     let cfop_max: u8 = flag_or(args, "--cfop-max", 6);
     let endgame_depth: u8 = flag_or(args, "--endgame-depth", 6);
-    // Measured empirically (see DominoSolver::new's doc comment): depth 6
-    // + forward depth 4 failed on 9/9 real scrambles despite phase 1
-    // reducing every one fine, since G1's diameter is larger than that
-    // shallow a reach covers. Depth 9 + forward depth 6 solved all 9.
+
+    //a 6 + 4 search missed all nine regression seeds. 9 + 6 solved them all
     let domino_lookup_depth: u8 = flag_or(args, "--domino-lookup-depth", 9);
     let domino_forward_depth: u8 = flag_or(args, "--domino-forward-depth", 6);
 
     if !["greedy", "cfop", "domino", "domino-multi"].contains(&solver_name.as_str()) {
-        eprintln!("unknown solver: {solver_name} (known: greedy, cfop, domino, domino-multi)");
-        return;
+        fail(&format!(
+            "unknown solver: {solver_name} (known: greedy, cfop, domino, domino-multi)"
+        ));
+    }
+    if runs == 0 {
+        fail("--runs must be positive");
+    }
+    if greedy_min == 0 || greedy_min > greedy_max || cfop_min == 0 || cfop_min > cfop_max {
+        fail("search depths must satisfy 1 <= min <= max");
     }
 
-    // Only cfop needs this, but at depth 6 it's cheap enough (~1.6s) to just
-    // always build it when requested rather than threading an Option through
-    // every call site below.
     let lookup = (solver_name == "cfop").then(|| LookupTable::build(endgame_depth));
 
-    // Domino's two setup costs are real (the corner+edge orientation prune
-    // table alone is ~4.5M entries and takes on the order of 20s to build
-    // single-threaded), so build both once, up front, not per scramble.
-    // domino-multi reuses the exact same tables — only the search on top
-    // differs.
+    //both domino searches reuse these tables across runs
     let domino_setup = (solver_name == "domino" || solver_name == "domino-multi").then(|| {
         eprintln!("building domino prune tables and phase-2 lookup (this takes a while)...");
         let start = Instant::now();
@@ -187,16 +238,18 @@ fn run_bench(args: &[String]) {
                 endgame_forward_depth: 4,
             }),
             "domino" => {
-                let (prune, phase2_lookup) =
-                    domino_setup.as_ref().expect("built above when solver is domino");
+                let (prune, phase2_lookup) = domino_setup
+                    .as_ref()
+                    .expect("built above when solver is domino");
                 Box::new(DominoSolver {
                     phase2_forward_depth: domino_forward_depth,
                     ..DominoSolver::new(prune, phase2_lookup)
                 })
             }
             "domino-multi" => {
-                let (prune, phase2_lookup) =
-                    domino_setup.as_ref().expect("built above when solver is domino-multi");
+                let (prune, phase2_lookup) = domino_setup
+                    .as_ref()
+                    .expect("built above when solver is domino-multi");
                 Box::new(DominoSolverMulti {
                     phase2_forward_depth: domino_forward_depth,
                     ..DominoSolverMulti::new(prune, phase2_lookup)
@@ -211,6 +264,13 @@ fn run_bench(args: &[String]) {
 
         match result {
             Some(solution) => {
+                let mut check = state;
+                for &index in &solution {
+                    check = make_move(&moves()[index as usize], check);
+                }
+                if !check.is_solved() {
+                    fail(&format!("invalid solution for seed {scramble_seed}"));
+                }
                 solved_count += 1;
                 move_counts.push(solution.len());
                 solve_times.push(elapsed);
@@ -238,9 +298,7 @@ fn run_bench(args: &[String]) {
     }
 }
 
-/// Times how long it takes to build a backward-search lookup table to
-/// `--depth` moves, and reports its size. Useful for picking a practical
-/// depth before wiring one into an actual solver.
+/// Measure the cost of building the backward lookup at a given depth.
 fn run_bench_lookup(args: &[String]) {
     let depth: u8 = flag_or(args, "--depth", 6);
 
@@ -255,26 +313,24 @@ fn run_bench_lookup(args: &[String]) {
     );
 }
 
-/// Builds the domino solver's tables once natively (fast — on the order of
-/// 30s, not the ~137s WASM pays for the same work) and writes them to
-/// `--out` in cube-solve's serialized format, so the frontend can load a
-/// finished file instead of paying that cost itself on every visit.
+/// Build both tables once for the web worker.
 fn run_dump_tables(args: &[String]) {
     let out_path = flag(args, "--out").unwrap_or_else(|| {
         eprintln!("--out <path> is required");
         std::process::exit(1);
     });
-    // Depth 9 (DominoSolver's own documented recommendation for single-
-    // solution use) produced a ~582MB file — the domino subgroup is vastly
-    // bigger than the prune tables' own reduced feature spaces, so its
-    // lookup table doesn't saturate the way those do and keeps growing
-    // ~5.5x per depth. Depth 7 (~48MB, packed) is what this file actually
-    // ships: verified empirically to still solve 9/9 real 20-30 move
-    // scrambles via DominoSolverMulti at its existing default forward depth
-    // (6) — multi-solution search tries many phase-1 reductions, so it
-    // tolerates a shallower table that a single-solution DominoSolver
-    // wouldn't (that needs forward depth 8, or depth 9, to match).
+
+    //trying several reductions lets the web solver use depth 7 (48 MB vs 582 MB at depth 9)
     let lookup_depth: u8 = flag_or(args, "--lookup-depth", 7);
+
+    let path = std::path::Path::new(&out_path);
+    if path.is_dir() {
+        fail(&format!("output is a directory: {out_path}"));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|err| fail(&format!("cannot create {}: {err}", parent.display())));
+    }
 
     eprintln!("building prune tables...");
     let start = Instant::now();
@@ -287,10 +343,8 @@ fn run_dump_tables(args: &[String]) {
     eprintln!("  done in {:?}", start.elapsed());
 
     let bytes = serialize_domino_solver(&prune, &lookup);
-    if let Some(parent) = std::path::Path::new(&out_path).parent() {
-        fs::create_dir_all(parent).expect("failed to create output directory");
-    }
-    fs::write(&out_path, &bytes).expect("failed to write output file");
+    fs::write(&out_path, &bytes)
+        .unwrap_or_else(|err| fail(&format!("cannot write {out_path}: {err}")));
 
     println!("wrote {} bytes to {out_path}", bytes.len());
 }

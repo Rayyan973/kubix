@@ -46,10 +46,7 @@ impl LookupTable {
         for depth in 1..=max_depth {
             let mut next_frontier = Vec::new();
             for (state, prev_index) in frontier {
-                // `prev_index` is a global move index (0-17), but
-                // `allowed_moves` may be a restricted subset in a different
-                // order (domino's phase 2 uses 10 of the 18), so this can't
-                // be a direct index — find the move by its `index` field.
+                //the global move id can be outside this subset of moves
                 let prev_move: Option<&Move> =
                     prev_index.and_then(|i| allowed_moves.iter().find(|m| m.index == i));
                 for mv in &allowed_moves {
@@ -76,7 +73,11 @@ impl LookupTable {
     /// itself is exactly what a from-scratch build computes, so nothing
     /// downstream (fuzzy table, `depth_of`, `moves_to_solve`) needs to know
     /// which path produced it.
-    pub(crate) fn from_depths(max_depth: u8, allowed_moves: Vec<Move>, depths: FxHashMap<CubeState, u8>) -> Self {
+    pub(crate) fn from_depths(
+        max_depth: u8,
+        allowed_moves: Vec<Move>,
+        depths: FxHashMap<CubeState, u8>,
+    ) -> Self {
         let mut fuzzy = vec![false; FUZZY_TABLE_SIZE].into_boxed_slice();
         for state in depths.keys() {
             fuzzy[fuzzy_key(state)] = true;
@@ -165,17 +166,13 @@ mod tests {
 
     #[test]
     fn position_counts_match_known_cube_group_growth() {
-        // Same published counts cube-core's BFS test and cube-solve's DFS
-        // test both check — a third, independent construction landing on the
-        // same numbers.
+        //same published counts cube-core's BFS test and cube-solve's DFS
+        //test both check — a third, independent construction landing on the
+        //same numbers.
         let table = LookupTable::build(4);
         let expected = [1usize, 18, 243, 3240];
         for (depth, &count) in expected.iter().enumerate() {
-            let actual = table
-                .depths
-                .values()
-                .filter(|&&d| d == depth as u8)
-                .count();
+            let actual = table.depths.values().filter(|&&d| d == depth as u8).count();
             assert_eq!(actual, count, "depth {depth}");
         }
     }
@@ -232,15 +229,17 @@ mod tests {
 
     #[test]
     fn restricted_move_set_reconstructs_using_only_those_moves() {
-        // U, U', U2 only (indices 9, 10, 11) — global indices well past the
-        // slice's own length, which is exactly what would break a naive
-        // `allowed_moves[prev_index]` lookup instead of searching by `.index`.
+        //U, U', U2 only (indices 9, 10, 11) — global indices well past the
+        //slice's own length, which is exactly what would break a naive
+        //`allowed_moves[prev_index]` lookup instead of searching by `.index`.
         let table_full = moves();
         let u_moves = vec![table_full[9], table_full[10], table_full[11]];
         let table = LookupTable::build_with_moves(4, u_moves);
 
         let state = make_move(&table_full[9], make_move(&table_full[9], CubeState::SOLVED)); // U2
-        let depth = table.depth_of(&state).expect("U2 should be within reach of U-only moves");
+        let depth = table
+            .depth_of(&state)
+            .expect("U2 should be within reach of U-only moves");
         let solution = table.moves_to_solve(state);
         assert_eq!(solution.len(), depth as usize);
         for &index in &solution {

@@ -78,7 +78,7 @@ const fn build_move(index: usize) -> Move {
     let edge_shift = build_shift(index * 16);
     let corner_shift = build_shift(index * 16 + 8);
 
-    // Flip only the four edges this move actually moves.
+    //flip only the four edges this move actually moves.
     let edge_flip_mask = (EDGE_ORIENTATION_MASK & !edge_shift.clear) * EDGE_FLIP_MAP[index];
 
     Move {
@@ -154,7 +154,7 @@ mod tests {
 
     #[test]
     fn move_axes_are_face_aligned_and_paired() {
-        // L/R on x, D/U on y, F/B on z — the layout the renderer depends on.
+        //L/R on x, D/U on y, F/B on z — the layout the renderer depends on.
         assert_eq!(move_axis(0), [-1, 0, 0]); // L
         assert_eq!(move_axis(3), [1, 0, 0]); // R
         assert_eq!(move_axis(6), [0, -1, 0]); // D
@@ -164,12 +164,12 @@ mod tests {
 
         for mv in moves() {
             let axis = move_axis(mv.index);
-            // All three turns of a face share an axis.
+            //all three turns of a face share an axis.
             let face_base = (mv.index / 3) * 3;
             assert_eq!(axis, move_axis(face_base));
-            // Exactly one non-zero component, of unit length.
+            //exactly one non-zero component, of unit length.
             assert_eq!(axis.iter().filter(|c| **c != 0).count(), 1);
-            // Opposite faces have negated axes.
+            //opposite faces have negated axes.
             let opposite = moves().iter().find(|m| m.face == mv.opposite_face).unwrap();
             let opposite_axis = move_axis(opposite.index);
             assert_eq!(
@@ -199,7 +199,11 @@ mod tests {
             for _ in 0..4 {
                 state = make_move(mv, state);
             }
-            assert!(state.is_solved(), "{} applied 4x is not identity", MOVE_NAMES[mv.index as usize]);
+            assert!(
+                state.is_solved(),
+                "{} applied 4x is not identity",
+                MOVE_NAMES[mv.index as usize]
+            );
         }
     }
 
@@ -207,7 +211,11 @@ mod tests {
     fn half_turn_has_order_two() {
         for mv in moves().iter().filter(|m| m.is_half_turn()) {
             let state = make_move(mv, make_move(mv, CubeState::SOLVED));
-            assert!(state.is_solved(), "{} applied 2x is not identity", MOVE_NAMES[mv.index as usize]);
+            assert!(
+                state.is_solved(),
+                "{} applied 2x is not identity",
+                MOVE_NAMES[mv.index as usize]
+            );
         }
     }
 
@@ -233,13 +241,17 @@ mod tests {
         for mv in moves() {
             let inverse = &moves()[mv.inverse_index() as usize];
             let state = make_move(inverse, make_move(mv, CubeState::SOLVED));
-            assert!(state.is_solved(), "{} then its inverse is not identity", MOVE_NAMES[mv.index as usize]);
+            assert!(
+                state.is_solved(),
+                "{} then its inverse is not identity",
+                MOVE_NAMES[mv.index as usize]
+            );
         }
     }
 
     #[test]
     fn sexy_move_has_order_six() {
-        // (R U R' U') x 6 returns a solved cube — the classic sanity check.
+        //(R U R' U') x 6 returns a solved cube — the classic sanity check.
         let mut state = CubeState::SOLVED;
         for i in 1..=6 {
             state = apply(state, "R U R' U'");
@@ -258,8 +270,8 @@ mod tests {
 
     #[test]
     fn opposite_faces_commute() {
-        // U and D touch disjoint pieces, so their order cannot matter. This is
-        // the assumption behind the canonical-ordering search prune.
+        //U and D touch disjoint pieces, so their order cannot matter. This is
+        //the assumption behind the canonical-ordering search prune.
         for mv in moves() {
             let opposite: Vec<&Move> = moves()
                 .iter()
@@ -284,7 +296,7 @@ mod tests {
             let back = moves().iter().find(|m| m.face == mv.opposite_face).unwrap();
             assert_eq!(back.opposite_face, mv.face);
         }
-        // Six distinct faces, three moves each.
+        //six distinct faces, three moves each.
         for face in 0..6u8 {
             assert_eq!(moves().iter().filter(|m| m.face == face).count(), 3);
         }
@@ -323,7 +335,7 @@ mod tests {
             edge_seen[id] = true;
             edge_flips += state.edge_orientation(slot) as u32;
         }
-        // Each F/B quarter turn flips exactly four edges, so flip parity is even.
+        //each F/B quarter turn flips exactly four edges, so flip parity is even.
         assert_eq!(edge_flips % 2, 0, "{context}: edge flip parity is odd");
 
         let mut corner_seen = [false; CORNER_COUNT];
@@ -333,7 +345,10 @@ mod tests {
             assert!(!corner_seen[id], "{context}: corner {id} appears twice");
             corner_seen[id] = true;
             let twist = state.corner_orientation(slot);
-            assert!(twist < 3, "{context}: corner twist {twist} is not 0, 1 or 2");
+            assert!(
+                twist < 3,
+                "{context}: corner twist {twist} is not 0, 1 or 2"
+            );
         }
     }
 
@@ -372,8 +387,8 @@ mod tests {
 
     #[test]
     fn known_sequence_orders() {
-        // Textbook values for the cube group. Getting all of these right is a
-        // far stronger check on the move table than any local invariant.
+        //textbook values for the cube group. Getting all of these right is a
+        //far stronger check on the move table than any local invariant.
         assert_eq!(order_of("R U"), 105);
         assert_eq!(order_of("R U R' U'"), 6);
         assert_eq!(order_of("R U R' U R U2 R'"), 6); // sune
@@ -381,21 +396,20 @@ mod tests {
         assert_eq!(order_of("R U2 D' B D'"), 1260); // the classic maximal order
         assert_eq!(order_of("F2 R2"), 6);
         assert_eq!(order_of("R2 U2"), 6);
-        // A conjugate has the same order as what it conjugates: U2 has order 2.
+        //A conjugate has the same order as what it conjugates: U2 has order 2.
         assert_eq!(order_of("R L U2 R' L'"), 2);
     }
 
     #[test]
     fn superflip_is_an_involution() {
-        // The superflip flips all 12 edges in place and leaves corners alone,
-        // so applying it twice must solve the cube. It is the sequence that
-        // exercises edge orientation hardest.
-        const SUPERFLIP: &str =
-            "U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2";
+        //the superflip flips all 12 edges in place and leaves corners alone,
+        //so applying it twice must solve the cube. It is the sequence that
+        //exercises edge orientation hardest.
+        const SUPERFLIP: &str = "U R2 F B R B2 R U2 L B2 R U' D' R2 F R' L B2 U2 F2";
         let once = apply(CubeState::SOLVED, SUPERFLIP);
         assert!(!once.is_solved());
 
-        // All corners home and untwisted; all edges home but flipped.
+        //all corners home and untwisted; all edges home but flipped.
         assert_eq!(once.corners, CubeState::SOLVED_CORNERS);
         for slot in 0..EDGE_COUNT {
             assert_eq!(once.edge_id(slot), slot as u8, "edge {slot} moved");
@@ -407,10 +421,10 @@ mod tests {
 
     #[test]
     fn position_counts_by_depth_match_known_values() {
-        // Number of distinct positions reachable in exactly n face turns.
-        // Published values for the quarter+half turn metric: this simultaneously
-        // validates the move engine, the uniqueness of the packed encoding, and
-        // its Hash/Eq implementation.
+        //number of distinct positions reachable in exactly n face turns.
+        //published values for the quarter+half turn metric: this simultaneously
+        //validates the move engine, the uniqueness of the packed encoding, and
+        //its Hash/Eq implementation.
         const EXPECTED: [usize; 6] = [1, 18, 243, 3240, 43_239, 574_908];
 
         let mut seen: HashSet<CubeState> = HashSet::new();
@@ -437,13 +451,18 @@ mod tests {
     fn random_sequence_then_inverse_returns_to_solved() {
         let mut rng = crate::scramble::Rng::new(1234);
         for _ in 0..200 {
-            let sequence: Vec<u8> = (0..80).map(|_| rng.below(MOVE_COUNT as u32) as u8).collect();
+            let sequence: Vec<u8> = (0..80)
+                .map(|_| rng.below(MOVE_COUNT as u32) as u8)
+                .collect();
             let mut state = CubeState::SOLVED;
             for &i in &sequence {
                 state = make_move(&moves()[i as usize], state);
             }
             for &i in sequence.iter().rev() {
-                state = make_move(&moves()[moves()[i as usize].inverse_index() as usize], state);
+                state = make_move(
+                    &moves()[moves()[i as usize].inverse_index() as usize],
+                    state,
+                );
             }
             assert!(state.is_solved());
         }

@@ -105,8 +105,8 @@ pub(crate) fn search(
         if !allowed_after(mv, prev) {
             continue;
         }
-        // No point taking a move that can't possibly beat the best total
-        // already found, or the caller's externally-known ceiling.
+        //no point taking a move that can't possibly beat the best total
+        //already found, or the caller's externally-known ceiling.
         let limit = match (&*best, ceiling) {
             (Some((bt, _)), Some(c)) => Some((*bt).min(c)),
             (Some((bt, _)), None) => Some(*bt),
@@ -167,14 +167,16 @@ mod tests {
             lookup: &lookup,
             max_forward_depth: 0,
         };
-        let solution = solver.solve(state).expect("depth 4 scramble is within a depth-5 table");
+        let solution = solver
+            .solve(state)
+            .expect("depth 4 scramble is within a depth-5 table");
         assert_eq!(solution.len(), 4);
     }
 
     #[test]
     fn forward_search_extends_reach_past_the_lookup_table() {
-        // "R U2 D' B D'" is 5 moves from solved; a depth-3 table alone can't
-        // reach it, but 2 plies of forward search bridges the gap.
+        //"R U2 D' B D'" is 5 moves from solved; a depth-3 table alone can't
+        //reach it, but 2 plies of forward search bridges the gap.
         let lookup = LookupTable::build(3);
         let state = apply("R U2 D' B D'");
         assert_eq!(lookup.depth_of(&state), None);
@@ -186,9 +188,9 @@ mod tests {
     #[test]
     fn finds_the_optimal_solution_when_multiple_are_reachable() {
         let lookup = LookupTable::build(5);
-        // A single R turn: the optimal solution is 1 move (R'), well within
-        // reach at multiple total lengths, so this also proves the solver
-        // doesn't settle for the first hit found.
+        //A single R turn: the optimal solution is 1 move (R'), well within
+        //reach at multiple total lengths, so this also proves the solver
+        //doesn't settle for the first hit found.
         let solution = assert_solves(&lookup, apply("R"));
         assert_eq!(solution, vec![4]); // R' is move index 4
     }

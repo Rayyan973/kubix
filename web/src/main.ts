@@ -1,4 +1,5 @@
 import { Cube, initCube, moveIndexForName, moveInfo, scramble } from './core/cube.js';
+import { assertModelsAgree } from './render/modelCheck.js';
 import { PhysicalCube } from './render/physicalCube.js';
 import { TurnAnimator } from './render/turnAnimation.js';
 import { createViewport } from './render/scene.js';
@@ -9,134 +10,145 @@ import { createHud } from './app/hud.js';
 import { SolverClient } from './app/solverClient.js';
 
 const KEY_TO_FACE: Readonly<Record<string, string>> = {
-  KeyL: 'L',
-  KeyR: 'R',
-  KeyU: 'U',
-  KeyD: 'D',
-  KeyF: 'F',
-  KeyB: 'B',
+    KeyL: 'L',
+    KeyR: 'R',
+    KeyU: 'U',
+    KeyD: 'D',
+    KeyF: 'F',
+    KeyB: 'B',
 };
 
 async function main(): Promise<void> {
-  await initCube();
+    await initCube();
 
-  const canvas = document.getElementById('view');
-  if (!(canvas instanceof HTMLCanvasElement)) throw new Error('missing #view canvas');
+    const canvas = document.getElementById('view');
+    if (!(canvas instanceof HTMLCanvasElement)) throw new Error('missing #view canvas');
 
-  const viewport = createViewport(canvas);
-  const physicalCube = new PhysicalCube();
-  viewport.scene.add(physicalCube.root);
+    const viewport = createViewport(canvas);
+    const physicalCube = new PhysicalCube();
+    viewport.scene.add(physicalCube.root);
 
-  const orbitCamera = new OrbitCamera(viewport.camera, canvas);
-  void orbitCamera; // keeps the reference alive; it wires itself to DOM events
+    new OrbitCamera(viewport.camera, canvas);
+    const state = new Cube();
+    const animator = new TurnAnimator(physicalCube);
+    const dragController = new DragController(physicalCube, viewport.camera, canvas);
+    const sfx = new TurnSfx();
+    const hud = createHud(document.body);
+    const solver = new SolverClient();
+    let moveCount = 0;
+    let solving = false;
+    let remaining = 0;
+    let solutionLength = 0;
+    let generation = 0;
 
-  const state = new Cube();
-  const animator = new TurnAnimator(physicalCube);
-  animator.onTurnComplete = (moveIndex) => state.apply(moveIndex);
-
-  // The drag controller animates the turn live as the pointer moves and
-  // snaps it on release, so by the time a move is "committed" the visuals
-  // are already done — only the logical state still needs the move applied.
-  const dragController = new DragController(physicalCube, viewport.camera, canvas);
-  dragController.canStartDrag = () => !animator.isAnimating;
-
-  const sfx = new TurnSfx();
-  canvas.addEventListener('pointerdown', () => void sfx.unlock());
-  const hud = createHud(document.body);
-  let moveCount = 0;
-
-  const playTurnSfx = (moveIndex: number): void => {
-    if (moveInfo(moveIndex).turnType === 'half') sfx.playHalfTurn();
-    else sfx.playQuarterTurn();
-  };
-  const countMove = (): void => hud.setMoveCount(++moveCount);
-
-  animator.onTurnComplete = (moveIndex) => state.apply(moveIndex);
-  animator.onTurnCounted = (moveIndex) => {
-    countMove();
-    playTurnSfx(moveIndex);
-  };
-
-  dragController.onTurnCommitted = (moveIndex) => {
-    state.apply(moveIndex);
-    countMove();
-    playTurnSfx(moveIndex);
-  };
-
-  function resetCube(): void {
-    animator.clearQueue();
-    physicalCube.reset();
-    state.reset();
-    moveCount = 0;
-    hud.setMoveCount(0);
-  }
-
-  hud.resetButton.addEventListener('click', () => {
-    void sfx.unlock();
-    resetCube();
-  });
-
-  hud.scrambleButton.addEventListener('click', () => {
-    void sfx.unlock();
-    resetCube();
-    const seed = Math.floor(Math.random() * 0x7fffffff);
-    hud.setSeed(seed);
-    // Demo-length scramble (20-30 moves): enough to look thoroughly mixed
-    // without turning a manual solve into a chore.
-    animator.enqueueAll(scramble(seed, 20, 30));
-  });
-
-  // The solver (table build + search) runs in a worker, not here: building
-  // the tables took ~137s through wasm last measured, and running that on
-  // the main thread would freeze rendering and input for the duration. The
-  // worker loads its own wasm instance independently of the one this thread
-  // uses for rendering.
-  const solverClient = new SolverClient();
-  solverClient.onStatus = (text) => hud.setStatus(text);
-
-  hud.solveButton.addEventListener('click', async () => {
-    void sfx.unlock();
-    if (animator.isAnimating || dragController.isDragging) return;
-
-    hud.solveButton.disabled = true;
-    hud.scrambleButton.disabled = true;
-    hud.resetButton.disabled = true;
-    hud.setStatus('Solving…');
-
-    const packed = state.packed();
-    const solution = await solverClient.solve([packed[0], packed[1], packed[2], packed[3]]);
-
-    if (solution.length === 0 && !state.isSolved) {
-      hud.setStatus('Could not find a solution for this state.');
-    } else {
-      hud.setStatus(`Solved in ${solution.length} moves.`);
-      animator.enqueueAll(solution);
+    function countTurn(index: number): void {
+        hud.setMoveCount(++moveCount);
+        if (moveInfo(index).turnType === 'half') sfx.playHalfTurn();
+        else sfx.playQuarterTurn();
     }
 
-    hud.solveButton.disabled = false;
-    hud.scrambleButton.disabled = false;
-    hud.resetButton.disabled = false;
-  });
+    function applyTurn(index: number): void {
+        state.apply(index);
+        if (import.meta.env.DEV) assertModelsAgree(physicalCube, state, moveInfo(index).name);
+        if (remaining > 0 && --remaining === 0) {
+            const unit = solutionLength === 1 ? 'move' : 'moves';
+            const result = state.isSolved ? `Solved in ${solutionLength} ${unit}.` : 'Solution did not solve this cube.';
+            hud.setStatus(result);
+        }
+    }
 
-  window.addEventListener('keydown', (event) => {
-    void sfx.unlock();
-    const face = KEY_TO_FACE[event.code];
-    if (!face || event.repeat || dragController.isDragging) return;
-    const notation = event.shiftKey ? `${face}'` : face;
-    animator.enqueue(moveIndexForName(notation));
-  });
+    animator.onTurnComplete = applyTurn;
+    animator.onTurnCounted = countTurn;
+    dragController.canStartDrag = () => !solving && !animator.isAnimating;
+    dragController.onTurnCommitted = (index) => {
+        hud.setStatus('');
+        applyTurn(index);
+        countTurn(index);
+    };
 
-  let lastTime = performance.now();
-  function frame(now: number): void {
-    const deltaSeconds = (now - lastTime) / 1000;
-    lastTime = now;
-    animator.update(deltaSeconds);
-    viewport.render();
+    function resetCube(): void {
+        generation++;
+        if (solving) solver.dispose();
+        solving = false;
+        remaining = 0;
+        dragController.cancel();
+        animator.reset();
+        state.reset();
+        moveCount = 0;
+        hud.setMoveCount(0);
+        hud.setSeed(null);
+        hud.setStatus('');
+    }
+
+    canvas.addEventListener('pointerdown', () => void sfx.unlock());
+    hud.resetButton.addEventListener('click', resetCube);
+    hud.scrambleButton.addEventListener('click', () => {
+        void sfx.unlock();
+        resetCube();
+        const seed = Math.floor(Math.random() * 0x7fffffff);
+        hud.setSeed(seed);
+        animator.enqueueAll(scramble(seed, 20, 30));
+    });
+
+    solver.onStatus = (text) => hud.setStatus(text);
+    hud.solveButton.addEventListener('click', async () => {
+        if (solving || animator.isAnimating || dragController.isDragging) return;
+        if (state.isSolved) {
+            hud.setStatus('Solved in 0 moves.');
+            return;
+        }
+
+        void sfx.unlock();
+        solving = true;
+        hud.setStatus('Solving…');
+        const current = generation;
+        const packed = state.packed();
+        try {
+            const solution = await solver.solve([packed[0], packed[1], packed[2], packed[3]]);
+            if (generation !== current) return;
+            if (solution.length === 0) {
+                hud.setStatus('Could not find a solution for this state.');
+                return;
+            }
+            solutionLength = solution.length;
+            remaining = solutionLength;
+            hud.setStatus(`Playing ${remaining} moves…`);
+            animator.enqueueAll(solution);
+        } catch (error) {
+            if (generation !== current) return;
+            const message = error instanceof Error ? error.message : 'Solver failed.';
+            hud.setStatus(`${message} Try Solve again.`);
+        } finally {
+            if (generation === current) solving = false;
+        }
+    });
+
+    window.addEventListener('keydown', (event) => {
+        const face = KEY_TO_FACE[event.code];
+        if (!face || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+        if (solving || remaining || dragController.isDragging) return;
+        void sfx.unlock();
+        hud.setStatus('');
+        const notation = event.shiftKey ? `${face}'` : face;
+        animator.enqueue(moveIndexForName(notation));
+    });
+
+    let lastTime = performance.now();
+    function frame(now: number): void {
+        const deltaSeconds = (now - lastTime) / 1000;
+        lastTime = now;
+        animator.update(deltaSeconds);
+        hud.solveButton.disabled = solving || animator.isAnimating || dragController.isDragging;
+        viewport.render();
+        requestAnimationFrame(frame);
+    }
     requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
 }
 
 main().catch((error: unknown) => {
-  console.error(error);
+    console.error(error);
+    const message = document.createElement('p');
+    message.textContent = 'Could not start Kubix. Check WebGL and WebAssembly support, then reload.';
+    message.style.cssText = 'position:fixed;top:12px;left:12px;color:white;font:16px system-ui;';
+    document.body.appendChild(message);
 });

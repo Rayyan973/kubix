@@ -4,3 +4,5 @@
 /web/src/wasm
 *.bin
 *.br
+/web/.domino-cache*
+/web/public/tables/domino.bin.*.tmp

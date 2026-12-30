@@ -5,18 +5,19 @@
   "type": "module",
   "scripts": {
     "wasm": "wasm-pack build ../crates/cube-wasm --target web --out-dir ../../web/src/wasm --out-name cube",
-    "tables": "tsx scripts/ensure-tables.ts",
+    "tables": "node --import tsx scripts/ensure-tables.ts",
     "dev": "npm run wasm && npm run tables && vite",
     "build": "npm run wasm && npm run tables && tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "verify": "tsx scripts/verify-model.ts",
-    "verify:solver": "tsx scripts/verify-solver.ts"
+    "verify": "node --import tsx scripts/verify-model.ts",
+    "verify:solver": "node --import tsx scripts/verify-solver.ts"
   },
   "dependencies": {
     "three": "^0.180.0"
   },
   "devDependencies": {
+    "@types/node": "^24.19.5",
     "@types/three": "^0.180.0",
     "tsx": "^4.23.13",
     "typescript": "^5.7.0",

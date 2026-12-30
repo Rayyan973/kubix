@@ -1,47 +1,54 @@
-import type { ResultMessage, WorkerResponse } from '../workers/solverMessages.js';
+import type { WorkerResponse } from '../workers/solverMessages.js';
 
-/**
- * Talks to solver.worker.ts so the (long, blocking) table-build and search
- * happen off the main thread — the render loop and camera stay responsive
- * even while the worker itself is fully blocked for minutes.
- */
+interface PendingSolve {
+    resolve(moves: number[]): void;
+    reject(error: Error): void;
+}
+
 export class SolverClient {
-  private readonly worker: Worker;
-  private nextId = 0;
-  private readonly pending = new Map<number, (moves: number[]) => void>();
+    private worker: Worker | null = null;
+    private nextId = 0;
+    private readonly pending = new Map<number, PendingSolve>();
 
-  onStatus: ((text: string) => void) | null = null;
+    onStatus: ((text: string) => void) | null = null;
 
-  constructor() {
-    this.worker = new Worker(new URL('../workers/solver.worker.js', import.meta.url), {
-      type: 'module',
-    });
-    this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-      const { data } = event;
-      if (data.type === 'status') {
-        this.onStatus?.(data.text);
-      } else {
-        this.resolve(data);
-      }
-    };
-  }
+    private startWorker(): Worker {
+        const worker = new Worker(new URL('../workers/solver.worker.ts', import.meta.url), {
+            type: 'module',
+        });
 
-  solve(packed: readonly [number, number, number, number]): Promise<number[]> {
-    const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.pending.set(id, resolve);
-      this.worker.postMessage({ type: 'solve', id, packed });
-    });
-  }
+        worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+            const { data } = event;
+            const request = this.pending.get(data.id);
+            if (!request) return;
 
-  private resolve(message: ResultMessage): void {
-    const resolve = this.pending.get(message.id);
-    if (!resolve) return; // a stale response, or already handled
-    this.pending.delete(message.id);
-    resolve(message.moves);
-  }
+            if (data.type === 'status') {
+                this.onStatus?.(data.text);
+            } else if (data.type === 'error') {
+                this.dispose(new Error(data.message));
+            } else {
+                this.pending.delete(data.id);
+                request.resolve(data.moves);
+            }
+        };
+        worker.onerror = () => this.dispose(new Error('Solver worker failed.'));
+        worker.onmessageerror = () => this.dispose(new Error('Invalid solver response.'));
+        return worker;
+    }
 
-  dispose(): void {
-    this.worker.terminate();
-  }
+    solve(packed: readonly [number, number, number, number]): Promise<number[]> {
+        const id = this.nextId++;
+        return new Promise((resolve, reject) => {
+            this.worker ??= this.startWorker();
+            this.worker.postMessage({ type: 'solve', id, packed });
+            this.pending.set(id, { resolve, reject });
+        });
+    }
+
+    dispose(error = new Error('Solve cancelled.')): void {
+        this.worker?.terminate();
+        this.worker = null;
+        for (const request of this.pending.values()) request.reject(error);
+        this.pending.clear();
+    }
 }

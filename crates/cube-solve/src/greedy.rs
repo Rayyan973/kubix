@@ -42,7 +42,7 @@ impl Solver for GreedySolver {
             let root_score = correct_count(&state) as i64 * 1000;
             let mut committed = None;
 
-            for depth in self.min_depth..=self.max_depth {
+            for depth in self.min_depth.max(1)..=self.max_depth {
                 let (mv_index, best_score) = best_first_move(state, depth, table);
                 if best_score > root_score {
                     committed = Some(mv_index);
@@ -98,7 +98,13 @@ fn search(
         if !allowed_after(mv, prev) {
             continue;
         }
-        let candidate = search(make_move(mv, state), depth_remaining - 1, moves_used + 1, Some(mv), table);
+        let candidate = search(
+            make_move(mv, state),
+            depth_remaining - 1,
+            moves_used + 1,
+            Some(mv),
+            table,
+        );
         if candidate > best {
             best = candidate;
         }
@@ -154,10 +160,10 @@ mod tests {
 
     #[test]
     fn solves_a_six_move_scramble() {
-        // min_depth must cover the true remaining distance, or the search
-        // commits to whatever shallower, shorter-sighted improvement it
-        // finds first and can walk itself into an unrelated plateau — this
-        // is exactly why the original always starts at depth 6, never lower.
+        //min_depth must cover the true remaining distance, or the search
+        //commits to whatever shallower, shorter-sighted improvement it
+        //finds first and can walk itself into an unrelated plateau — this
+        //is exactly why the original always starts at depth 6, never lower.
         let state = apply_sequence(&parse_moves("R U F L D B").unwrap());
         let mut solver = GreedySolver {
             min_depth: 6,
@@ -176,8 +182,8 @@ mod tests {
 
     #[test]
     fn solves_a_short_scramble() {
-        // Small depths keep this fast; a 3-move scramble is well within reach
-        // even for a solver this myopic.
+        //small depths keep this fast; a 3-move scramble is well within reach
+        //even for a solver this myopic.
         let state = apply_sequence(&parse_moves("R U F").unwrap());
         let mut solver = GreedySolver {
             min_depth: 3,
@@ -192,5 +198,16 @@ mod tests {
             check = make_move(&table[index as usize], check);
         }
         assert!(check.is_solved());
+    }
+
+    #[test]
+    fn zero_depth_does_not_expand_the_root() {
+        let mut solver = GreedySolver {
+            min_depth: 0,
+            max_depth: 0,
+            ..GreedySolver::default()
+        };
+        let state = make_move(&moves()[3], CubeState::SOLVED);
+        assert_eq!(solver.solve(state), None);
     }
 }
